@@ -1,0 +1,175 @@
+---
+title: "Generate an Interactive HTML Report from Favorites Data"
+description: "Learn how generate_report.py turns a parsed favorites JSON file into a fully self-contained HTML report with 7+ ECharts visualizations and interactive browsing."
+---
+
+`generate_report.py` is the final stage of the pipeline. It reads the structured JSON produced by `parse_favorites.py` and emits a single, self-contained HTML file containing all charts, styles, and data—no build step, no external assets beyond a CDN script tag.
+
+## Command syntax
+
+```bash
+python3 generate_report.py --input <path> --output <path>
+```
+
+| Flag | Short | Required | Default | Description |
+|------|-------|----------|---------|-------------|
+| `--input` | `-i` | Yes | — | Path to the `data.json` produced by `parse_favorites.py` |
+| `--output` | `-o` | Yes | — | Destination path for the generated `report.html` |
+| `--title` | `-t` | No | `我的微信收藏报告` | Custom heading shown at the top of the report |
+
+### Example
+
+```bash
+python3 generate_report.py \
+  --input ~/Desktop/wechat-report/data.json \
+  --output ~/Desktop/wechat-report/report.html
+```
+
+The output directory is created automatically if it does not exist.
+
+### Custom title
+
+```bash
+python3 generate_report.py \
+  --input data.json \
+  --output report.html \
+  --title "2023–2026 读书与技术收藏"
+```
+
+## Serving the report
+
+<Warning>
+Opening the HTML file directly with `file://` in some browsers can block CDN script loading due to CORS restrictions. Use a local HTTP server instead.
+</Warning>
+
+<Steps>
+
+<Step title="Start a local server">
+```bash
+cd ~/Desktop/wechat-report
+python3 -m http.server 8765
+```
+</Step>
+
+<Step title="Open in your browser">
+```bash
+open http://localhost:8765/report.html
+```
+Or navigate to `http://localhost:8765/report.html` manually.
+</Step>
+
+</Steps>
+
+## Visualizations
+
+The report includes seven or more ECharts-powered charts. All charts resize responsively when the browser window changes size.
+
+### Monthly trend
+
+A smoothed line chart with a gradient fill area showing how many items were favorited each calendar month. The x-axis labels rotate 45° to accommodate dense month ranges.
+
+### Content type distribution
+
+A donut chart (inner radius 40%, outer radius 70%) breaking down favorites by type—文章/链接, 图片, 视频, 笔记, etc. Hover tooltips show the exact count and percentage.
+
+### Top 15 sources
+
+A horizontal bar chart displaying the 15 most frequent `source` values, with bars colored by a blue-to-purple gradient. Source names longer than 12 characters are truncated with an ellipsis on the axis label.
+
+### Activity heatmap
+
+A 7 × 24 grid (weekday × hour) visualizing when favorites are saved. Cell color intensity is mapped with a `visualMap` control from near-black (`#0a0e27`) through blue to sky blue (`#93c5fd`). Tooltip shows the exact count for each cell.
+
+### Hourly distribution
+
+A vertical bar chart (purple gradient fill) showing the total count of favorites saved at each hour of the day (0:00–23:00).
+
+### Weekday distribution
+
+A vertical bar chart (green gradient fill) showing the total count of favorites saved on each day of the week (周一–周日).
+
+### Word cloud
+
+A circular word cloud built with `echarts-wordcloud`. The top 60 keywords by frequency are rendered (the `stats` object stores up to 80, but the report uses 60). Words are sized between 14 px and 60 px based on frequency and rotated randomly between −30° and +30°. Colors cycle through eight palette values (blue, purple, pink, green, amber, indigo, orange, sky).
+
+### Tag cloud (conditional)
+
+A diamond-shaped word cloud rendered only when the input data contains at least one tag. Words are sized 16–50 px with zero rotation. The section is hidden entirely when `stats.has_tags` is `false`.
+
+## Interactive features
+
+### Filter by type
+
+A tab bar at the top of the browse section lists every content type present in the data, with item counts. Clicking a tab filters the card grid to that type only. An "全部" tab resets the filter.
+
+### Filter by tag
+
+A second tab bar (shown only when tags exist) lets you filter by a single WeChat favorites tag. The tag row is hidden when no tags are present in the data.
+
+### Full-text search
+
+A text input searches across `title`, `desc`, `source`, and `tags` fields simultaneously. Results update in real time as you type.
+
+### Sort
+
+A dropdown provides three sort orders:
+
+| Option | Behavior |
+|--------|----------|
+| 最新优先 | Most recent `timestamp` first (default) |
+| 最早优先 | Oldest `timestamp` first |
+| 按来源 | Alphabetical by `source` |
+
+### Pagination
+
+The card grid displays 24 items per page. Previous/next buttons appear automatically when more than 24 items match the current filter. The page resets to 1 whenever you change the type filter, tag filter, or search query.
+
+### Detail modal
+
+Clicking any item card opens a full-detail modal panel showing:
+
+- Type badge and exact timestamp (to the second)
+- Full title
+- Thumbnail image (if available; hides itself on load error)
+- A placeholder notice for media types that cannot be previewed (see [CDN limitations](#cdn-and-media-limitations))
+- Full `desc` text with whitespace preserved
+- Clickable article link (type 5 only)
+- Source username
+- All tags
+
+The modal closes by clicking the × button, clicking outside the panel, or pressing `Escape`.
+
+## Visual design
+
+The report uses a dark theme throughout:
+
+| Element | Value |
+|---------|-------|
+| Page background | `#0a0e27` |
+| Header gradient | `#0a0e27 → #1a1f4e → #0a0e27` |
+| Heading text gradient | Blue `#60a5fa` → purple `#a78bfa` → pink `#f472b6` |
+| Card background | `rgba(255,255,255,0.04)` with `backdrop-filter: blur` |
+| Accent color | `#60a5fa` (blue) |
+
+## CDN and media limitations
+
+The HTML file loads ECharts from jsDelivr at runtime:
+
+```html
+<script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts-wordcloud@2/dist/echarts-wordcloud.min.js"></script>
+```
+
+<Info>
+An internet connection is required to render the charts. If you need to use the report offline, download the ECharts bundles separately and update the `<script src>` paths to point to local files.
+</Info>
+
+Article thumbnails (`thumb` field) are served directly from the WeChat public-account CDN (`mmbiz.qpic.cn`). They require an internet connection and may expire over time.
+
+<Warning>
+Images, videos, voice messages, and file attachments stored inside WeChat are not embedded in the report. These assets live in an encrypted WeChat CDN format on your local disk and cannot be decrypted or previewed from within the HTML report. The detail modal shows an explanatory placeholder for these types.
+</Warning>
+
+## Self-contained output
+
+All CSS, JavaScript logic, and data are inlined into the single `.html` file at generation time. Once you have the file plus an internet connection (for ECharts CDN and WeChat image CDN), no other files are needed to view the report.

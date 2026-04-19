@@ -1,0 +1,241 @@
+---
+title: "Parse WeChat Favorites: SQLite, CSV, and JSON Input Formats"
+description: "Learn how parse_favorites.py converts a decrypted WeChat favorites database—or CSV/JSON exports—into a structured JSON file ready for report generation."
+---
+
+`parse_favorites.py` is the data extraction stage of the pipeline. It accepts a decrypted WeChat `favorite.db` SQLite file (or a pre-exported CSV/JSON), normalizes every item into a consistent schema, computes aggregate statistics, and writes the result to a single JSON file consumed by `generate_report.py`.
+
+## Command syntax
+
+```bash
+python3 parse_favorites.py --input <path> --output <path>
+```
+
+| Flag | Short | Required | Description |
+|------|-------|----------|-------------|
+| `--input` | `-i` | Yes | Path to the source file (`.db`, `.csv`, or `.json`) |
+| `--output` | `-o` | Yes | Destination path for the structured JSON output |
+
+### Example
+
+```bash
+python3 parse_favorites.py \
+  --input ~/Desktop/favorite_decrypted.db \
+  --output ~/Desktop/wechat-report/data.json
+```
+
+The output directory is created automatically if it does not exist.
+
+## Supported input formats
+
+The script auto-detects the format from the file extension:
+
+<CodeGroup>
+
+```bash SQLite (.db)
+python3 parse_favorites.py \
+  --input ~/Desktop/favorite_decrypted.db \
+  --output ~/Desktop/wechat-report/data.json
+```
+
+```bash CSV (.csv)
+python3 parse_favorites.py \
+  --input ~/Downloads/favorites_export.csv \
+  --output ~/Desktop/wechat-report/data.json
+```
+
+```bash JSON (.json)
+python3 parse_favorites.py \
+  --input ~/Downloads/favorites_raw.json \
+  --output ~/Desktop/wechat-report/data.json
+```
+
+</CodeGroup>
+
+Any other extension causes the script to exit with an error message.
+
+## WeChat version auto-detection
+
+When the input is a `.db` file, the script inspects the SQLite schema to determine which WeChat version produced it:
+
+| Version | Main table | Tag table | Tag binding table |
+|---------|-----------|-----------|-------------------|
+| WeChat 4.x | `fav_db_item` | `fav_tag_db_item` | `fav_bind_tag_db_item` |
+| WeChat 3.x | `FavItems` + `FavDataItem` | `FavTagDatas` | `FavBindTagDatas` |
+
+The detected format is printed to stderr so you can verify it:
+
+```
+[INFO] 数据库表: ['fav_db_item', 'fav_tag_db_item', 'fav_bind_tag_db_item']
+[INFO] 检测到 WeChat 4.x 格式 (fav_db_item)
+```
+
+### WeChat 4.x query
+
+The 4.x parser issues:
+
+```sql
+SELECT local_id, type, update_time, content, source_id, fromusr
+FROM fav_db_item
+```
+
+The `content` column contains an XML blob. The parser extracts fields with regex—for example, article titles come from `<pagetitle>`, links from `<link>`, thumbnails from `<pagethumb_url>`, and chat-log messages from `<dataitem><datadesc>`. Tags are resolved by joining `fav_tag_db_item` (tag definitions) with `fav_bind_tag_db_item` (per-item bindings).
+
+### WeChat 3.x query
+
+The 3.x parser joins the two legacy tables:
+
+```sql
+SELECT fi.FavLocalID, fi.Type, fi.FromUser, fi.UpdateTime,
+       fi.SearchKey, fd.Datatitle, fd.Datadesc
+FROM FavItems fi
+LEFT JOIN FavDataItem fd ON fi.FavLocalID = fd.FavLocalID
+```
+
+## Content type codes
+
+The `type` field is an integer. The mapping used throughout the pipeline:
+
+| Code | Chinese label | Description |
+|------|--------------|-------------|
+| 1 | 文本 | Plain text message |
+| 2 | 图片 | Image |
+| 3 | 语音 | Voice message |
+| 4 | 视频 | Video |
+| 5 | 文章/链接 | Article or URL |
+| 6 | 位置 | Location |
+| 8 | 文件 | File attachment |
+| 14 | 聊天记录 | Forwarded chat log |
+| 16 | 笔记 | Note |
+| 17 | 小程序 | Mini Program |
+
+## Output JSON structure
+
+The output file has two top-level keys:
+
+```json
+{
+  "items": [ ... ],
+  "stats": { ... }
+}
+```
+
+### Item schema
+
+Every item in the `items` array has these fields:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | integer | `local_id` from the database (or sequential index for CSV/JSON inputs) |
+| `type` | integer | Numeric type code (see table above) |
+| `type_name` | string | Human-readable type label (e.g. `"文章/链接"`) |
+| `source` | string | `fromusr`—WeChat username or group name the item came from |
+| `timestamp` | string \| null | ISO 8601 datetime derived from `update_time` (Unix timestamp); `null` when unavailable |
+| `title` | string | Extracted title; logic varies by type (see below) |
+| `desc` | string | Extracted description or body text |
+| `link` | string | Article URL (type 5 only; empty for other types) |
+| `thumb` | string | Thumbnail URL (`https://` only; empty when not present or not an HTTP URL) |
+| `tags` | string[] | Tag names resolved from the tag binding tables |
+| `search_key` | string | WeChat's own search index field (3.x only; empty for 4.x) |
+
+**Type-specific field extraction (WeChat 4.x)**
+
+| Type | `title` source | `desc` source |
+|------|---------------|---------------|
+| 5 (Article) | `<pagetitle>` | `<pagedesc>` |
+| 1 (Text) | Literal `"文本笔记"` | `<desc>` |
+| 14 (Chat log) | `"聊天记录 (N 条消息)"` | All `<datadesc>` lines joined |
+| 8 (File) | `<datatitle>` | File format + size from `<datafmt>`, `<fullsize>` |
+| 2 (Image) | `<datatitle>` or `"收藏图片"` | Format, size, and source combined |
+| 4 (Video) | `<datatitle>` or `"收藏视频"` | `<datadesc>` + source name |
+| 3 (Voice) | Literal `"语音消息"` | `<datadesc>` |
+| 6 (Location) | `<poiname>` | `<poiaddress>` or `<label>` |
+| 16 (Note) | `<datatitle>` | `<datadesc>` |
+| 17 (Mini Program) | `<pagetitle>` or `<sourcename>` | `<pagedesc>` |
+
+### Stats schema
+
+The `stats` object contains pre-computed analytics used directly by `generate_report.py`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `total` | integer | Total number of items |
+| `first_date` | string | Earliest item date (`YYYY-MM-DD`) |
+| `last_date` | string | Latest item date (`YYYY-MM-DD`) |
+| `span_days` | integer | Days between first and last item (inclusive) |
+| `daily_avg` | float | Average favorites saved per day |
+| `type_dist` | `{name, value}[]` | Count per type, sorted by frequency |
+| `source_top` | `{name, value}[]` | Top 20 sources by item count |
+| `monthly_trend` | `{month, count}[]` | Monthly counts sorted chronologically |
+| `hour_dist` | `{hour, count}[]` | 24-element array, one entry per hour |
+| `weekday_dist` | `{day, count}[]` | 7-element array (周一–周日) |
+| `heatmap` | `[hour, weekday, count][]` | 168-element array for the activity heatmap |
+| `busiest_day` | string | Date with the most favorites (`YYYY-MM-DD`) |
+| `busiest_count` | integer | Item count on the busiest day |
+| `keywords` | `{name, value}[]` | Top 80 keywords extracted from titles and descriptions |
+| `tag_dist` | `{name, value}[]` | Top 30 tags by item count |
+
+## Keyword extraction
+
+The keyword extractor uses a single regex pass over all concatenated titles and descriptions:
+
+```python
+words = re.findall(r'[\u4e00-\u9fff]{2,}|[a-zA-Z]{3,}', text_all)
+```
+
+- **Chinese**: any sequence of 2 or more CJK characters (`U+4E00–U+9FFF`)
+- **English**: any sequence of 3 or more ASCII letters
+
+The raw tokens are then filtered against a built-in stopword list that covers common Chinese function words (的, 了, 在, 是 …), common English stop words (the, and, for …), and URL fragments (http, https, www, com, org). Words surviving the filter are counted and the top 80 are stored in `keywords`.
+
+<Note>
+The keyword extractor does not use a full NLP segmenter. Multi-character Chinese words work well, but single-character nouns are always excluded regardless of significance.
+</Note>
+
+## Full example output
+
+```json
+{
+  "items": [
+    {
+      "id": 1,
+      "type": 5,
+      "type_name": "文章/链接",
+      "source": "gh_abcd1234",
+      "timestamp": "2025-03-15T21:34:02",
+      "title": "GPT-5 发布：多模态能力全面升级",
+      "desc": "OpenAI 正式发布 GPT-5，在视觉、代码和推理方面取得重大突破。",
+      "link": "https://mp.weixin.qq.com/s/example",
+      "thumb": "https://mmbiz.qpic.cn/example.jpg",
+      "tags": ["AI", "技术"],
+      "search_key": ""
+    }
+  ],
+  "stats": {
+    "total": 847,
+    "first_date": "2023-03-01",
+    "last_date": "2026-04-10",
+    "span_days": 1136,
+    "daily_avg": 0.7,
+    "type_dist": [
+      { "name": "文章/链接", "value": 512 },
+      { "name": "图片", "value": 128 }
+    ],
+    "source_top": [
+      { "name": "机器之心", "value": 43 }
+    ],
+    "monthly_trend": [
+      { "month": "2023-03", "count": 12 }
+    ],
+    "keywords": [
+      { "name": "AI", "value": 87 }
+    ],
+    "busiest_day": "2025-11-02",
+    "busiest_count": 14
+  }
+}
+```
+
+<Tip>
+Pass the output file directly to `generate_report.py --input` to produce the HTML report. No further transformation is needed.
+</Tip>

@@ -1,0 +1,69 @@
+{
+  "projectType": "cli-tool",
+  "projectName": "WeChat Favorites Report",
+  "projectDescription": "An end-to-end Python pipeline that decrypts WeChat's encrypted local database, parses favorites data, and generates an interactive single-file HTML visualization report.",
+  "theme": "palm",
+  "primaryColor": "#5B8DEF",
+  "lightColor": "#A3C4FF",
+  "darkColor": "#1A1F4E",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Key Extraction & Decryption",
+            "pages": [
+              "guides/key-extraction",
+              "guides/decryption"
+            ]
+          },
+          {
+            "group": "Parsing & Reporting",
+            "pages": [
+              "guides/parse-favorites",
+              "guides/generate-report",
+              "guides/demo-mode"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/cli-commands",
+              "reference/data-schema",
+              "reference/favorite-types",
+              "reference/troubleshooting"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Frida-based PBKDF2 hook to extract encryption keys from WeChat Mac client without root",
+    "SQLCipher 4 (AES-256-CBC + HMAC-SHA512) page-by-page decryption via PyCryptodome",
+    "Supports WeChat 3.x (FavItems table) and 4.x (fav_db_item table) schema automatically",
+    "Parses 10 favorite content types: articles, images, videos, files, chat logs, notes, mini-apps, etc.",
+    "Generates a single self-contained HTML report with 7+ ECharts visualizations",
+    "Interactive report: filter by type/tag, full-text search, pagination, detail modal",
+    "Claude Code skill for one-command automated end-to-end execution",
+    "Demo mode with synthetic data for testing without a real WeChat database"
+  ],
+  "publicApiSurface": [
+    "parse_favorites.py --input <.db|.csv|.json> --output <data.json>",
+    "generate_report.py --input <data.json> --output <report.html>",
+    "demo_data.py (generates synthetic data for testing)",
+    "parse_sqlite(db_path) -> list[dict]",
+    "parse_csv(csv_path) -> list[dict]",
+    "parse_json(json_path) -> list[dict]",
+    "compute_stats(items) -> dict",
+    "generate_html(stats, items, title) -> str"
+  ]
+}

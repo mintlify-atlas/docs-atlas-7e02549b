@@ -1,0 +1,189 @@
+---
+title: "Decrypting favorite.db Using the Frida-Captured Key"
+description: "Match the correct PBKDF2-derived key from the Frida log to favorite.db's salt, then decrypt it page by page with AES-256-CBC and HMAC-SHA512 verification."
+---
+
+WeChat stores favorites in a SQLCipher 4 database at a known path on your Mac. SQLCipher 4 encrypts each 4096-byte page independently using AES-256-CBC and authenticates it with HMAC-SHA512. The Frida hook from the [Key Extraction](/guides/key-extraction) step captures every PBKDF2 call WeChat makes, so the log may contain keys for several databases. This page explains how to pick the right entry and use it to produce a plain SQLite file you can open with standard tools.
+
+## SQLCipher 4 encryption parameters
+
+WeChat uses the SQLCipher 4 defaults without modification:
+
+| Parameter | Value |
+|-----------|-------|
+| Cipher | AES-256-CBC |
+| MAC algorithm | HMAC-SHA512 |
+| Key derivation | PBKDF2, 256,000 rounds |
+| Page size | 4096 bytes |
+| Reserve bytes per page | 80 (IV + HMAC) |
+| Salt length | 16 bytes (stored as the first 16 bytes of the database file) |
+
+The reserve region at the end of each page holds a 16-byte IV and a 64-byte HMAC-SHA512 tag, leaving 4016 bytes of ciphertext per page.
+
+## Locate favorite.db
+
+`favorite.db` lives inside WeChat's sandboxed container. Replace `<wxid>` with your WeChat user ID (a string starting with `wxid_`):
+
+```
+~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/<wxid>/db_storage/favorite/favorite.db
+```
+
+<Tip>
+  To find your `<wxid>`, list the contents of the `xwechat_files` directory:
+
+  ```bash
+  ls ~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/
+  ```
+
+  The directory name that starts with `wxid_` is your user ID.
+</Tip>
+
+## Identify the correct key
+
+The Frida log contains one block per PBKDF2 call. Each block has a `salt` field — a hex-encoded 16-byte value. The first 16 bytes of every SQLCipher database file are the salt that was used to derive its key.
+
+To match the log entry that belongs to `favorite.db`, compare the `salt` field in each log block against the hex encoding of the first 16 bytes of `favorite.db`:
+
+```python
+with open("path/to/favorite.db", "rb") as f:
+    db_salt = f.read(16).hex()
+print("DB salt:", db_salt)
+```
+
+Find the log entry where `salt=<db_salt>`. That entry's `dk` field is the 32-byte AES-256 key you need.
+
+<Note>
+  The correct entry will always have `rounds=256000`. If no entry's salt matches, you most likely did not open the Favorites tab while Frida was running. Repeat the [Key Extraction](/guides/key-extraction) step and make sure to navigate to the Favorites tab before the script exits.
+</Note>
+
+## Decrypt the database
+
+Install PyCryptodome if you have not already:
+
+```bash
+pip3 install pycryptodome
+```
+
+The decryption logic reads each 4096-byte page, extracts the IV from the reserve region, decrypts the ciphertext with AES-256-CBC, verifies the HMAC-SHA512 tag, and writes the plaintext page to an output file.
+
+<CodeGroup>
+
+```python decrypt_favorite.py
+import hashlib
+import hmac
+import struct
+from Crypto.Cipher import AES
+
+PAGE_SIZE = 4096
+RESERVE   = 80       # bytes reserved at the end of each page
+IV_SIZE   = 16
+HMAC_SIZE = 64       # HMAC-SHA512 output length
+
+def decrypt_sqlcipher4(enc_path: str, out_path: str, enc_key: bytes) -> None:
+    """
+    Decrypt a SQLCipher 4 database page by page.
+
+    enc_key: 32-byte derived key from the Frida log (hex-decoded dk field)
+    """
+    with open(enc_path, "rb") as f:
+        raw = f.read()
+
+    # The first 16 bytes are the salt (already used during key derivation).
+    # SQLCipher prepends the 16-byte salt header to the first page, so the
+    # first page's ciphertext starts at offset 16.
+    salt = raw[:16]
+
+    # Derive separate encryption and HMAC keys from enc_key + salt.
+    # SQLCipher 4 uses a single additional PBKDF2 round for the HMAC key.
+    hmac_key = hashlib.pbkdf2_hmac("sha512", enc_key, salt, 2, dklen=32)
+
+    plaintext_pages = []
+    num_pages = len(raw) // PAGE_SIZE
+
+    for page_num in range(num_pages):
+        offset = page_num * PAGE_SIZE
+        page   = raw[offset : offset + PAGE_SIZE]
+
+        # For the first page, the header occupies bytes 0-15, so the
+        # ciphertext starts at byte 16.
+        ct_end   = PAGE_SIZE - RESERVE
+        ct_start = 16 if page_num == 0 else 0
+        ct       = page[ct_start:ct_end]
+
+        reserve = page[ct_end:]          # 80-byte reserve region
+        iv      = reserve[:IV_SIZE]      # first 16 bytes: AES-CBC IV
+        stored_hmac = reserve[IV_SIZE : IV_SIZE + HMAC_SIZE]
+
+        # Verify HMAC-SHA512 before decrypting.
+        mac_data = page[:ct_end] + struct.pack("<I", page_num + 1)
+        expected_hmac = hmac.new(hmac_key, mac_data, hashlib.sha512).digest()
+        if not hmac.compare_digest(expected_hmac, stored_hmac):
+            raise ValueError(f"HMAC mismatch on page {page_num} — wrong key or corrupted file")
+
+        cipher = AES.new(enc_key, AES.MODE_CBC, iv)
+        plaintext = cipher.decrypt(ct)
+
+        if page_num == 0:
+            # Restore the SQLite file header (first 16 bytes are the salt
+            # in the encrypted file, but must become "SQLite format 3\x00"
+            # in the decrypted output).
+            plaintext = b"SQLite format 3\x00" + plaintext[16:]
+
+        plaintext_pages.append(plaintext + bytes(RESERVE))
+
+    with open(out_path, "wb") as f:
+        f.write(b"".join(plaintext_pages))
+
+    print(f"Decrypted {num_pages} pages → {out_path}")
+
+
+if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) != 4:
+        print("Usage: python3 decrypt_favorite.py <favorite.db> <output.db> <enc_key_hex>")
+        sys.exit(1)
+
+    enc_path  = sys.argv[1]
+    out_path  = sys.argv[2]
+    enc_key   = bytes.fromhex(sys.argv[3])
+
+    decrypt_sqlcipher4(enc_path, out_path, enc_key)
+```
+
+</CodeGroup>
+
+Run the script by passing the path to the encrypted database, the desired output path, and the `dk` value from the matching Frida log entry:
+
+```bash
+python3 decrypt_favorite.py \
+  ~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/<wxid>/db_storage/favorite/favorite.db \
+  favorite_decrypted.db \
+  fefbb142ee491a3fdc84c2c76c85e0661920eb6983e62e99fb5d1378187a717e
+```
+
+## Verify successful decryption
+
+Open the output file with `sqlite3` to confirm it decrypted correctly:
+
+```bash
+sqlite3 favorite_decrypted.db ".tables"
+```
+
+You should see output similar to:
+
+```
+fav_db_item   fav_db_label   fav_db_item_label   ...
+```
+
+<Warning>
+  If `sqlite3` reports `file is not a database` or `disk I/O error`, the key did not match. Double-check that the `salt` in the log entry exactly matches the first 16 bytes of `favorite.db`, and that you copied the full `dk` value without truncating it.
+</Warning>
+
+<Note>
+  WeChat 3.x uses a different table structure (`FavItems` + `FavDataItem`) rather than the single `fav_db_item` table used in 4.x. The decryption process is identical for both versions.
+</Note>
+
+## Next step
+
+With a verified plaintext `favorite_decrypted.db`, you are ready to parse your favorites into structured JSON and generate the interactive HTML report. Continue to [Parse Favorites](/guides/parse-favorites).

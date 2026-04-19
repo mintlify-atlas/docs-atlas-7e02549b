@@ -1,0 +1,237 @@
+---
+title: "Troubleshooting WeChat Favorites Report Setup Issues"
+description: "Solutions for the eight common pitfalls in key extraction, decryption, XML parsing, and report rendering — documented across six development iterations."
+---
+
+Setting up the WeChat Favorites Report pipeline requires interacting with macOS system protections, frida instrumentation, and WeChat's internal database format. This page documents every known pitfall encountered during development, along with the exact fix for each one.
+
+<AccordionGroup>
+
+<Accordion title="SIP blocks codesigning WeChat in /Applications">
+  **Symptom:** Running `codesign --force --deep --sign - /Applications/WeChat.app` fails with a permission error, or frida is unable to attach even after signing.
+
+  **Cause:** macOS System Integrity Protection (SIP) prevents modification of apps installed under `/Applications`, even for the owning user.
+
+  **Fix:** Copy WeChat to your Desktop first, then sign the copy. Run frida against the copy, not the original.
+
+  ```bash
+  cp -R /Applications/WeChat.app ~/Desktop/WeChat.app
+  codesign --force --deep --sign - ~/Desktop/WeChat.app
+  ```
+
+  Point your frida spawn command at `~/Desktop/WeChat.app` from this point onward. You need to repeat this step after every WeChat update because the App Store will overwrite `/Applications/WeChat.app`.
+
+  <Warning>
+    Do not delete `/Applications/WeChat.app`. The Desktop copy is only used for the frida session. Your real WeChat data stays under `~/Library/Containers/com.tencent.xinWeChat`.
+  </Warning>
+</Accordion>
+
+<Accordion title="sudo launches WeChat as root, making user data inaccessible">
+  **Symptom:** frida attaches successfully, `CCKeyDerivationPBKDF` calls are captured, but the salt never matches `favorite.db`. Alternatively, WeChat launches but shows an empty contact list or fails to log in.
+
+  **Cause:** When you run `sudo frida-trace` or `sudo python3 frida_hook.py`, frida spawns WeChat as root. Root's home directory is `/var/root`, so WeChat looks for its data in `/var/root/Library/Containers/...` instead of your user's container. The `favorite.db` it opens (if it opens one at all) is a different file.
+
+  **Fix:** Run frida as your normal user without `sudo`:
+
+  ```bash
+  # Wrong — launches WeChat as root
+  sudo python3 frida_hook.py ~/Desktop/WeChat.app
+
+  # Correct — WeChat runs as you, data is in ~/Library/Containers
+  python3 frida_hook.py ~/Desktop/WeChat.app
+  ```
+
+  If frida complains about permissions without sudo, ensure your user has been granted the necessary entitlements through the ad-hoc codesign step (see pitfall 1).
+</Accordion>
+
+<Accordion title="frida captures keys but favorite.db salt is never matched">
+  **Symptom:** The frida hook script runs, captures many `CCKeyDerivationPBKDF` calls for other databases (e.g. `message_*.db`), but the salt for `favorite.db` never appears in the log.
+
+  **Cause:** WeChat does not open `favorite.db` at launch. The database is only loaded when the user navigates to the Favorites tab inside the app.
+
+  **Fix:** After frida starts and WeChat has launched and logged in, manually open the Favorites tab (收藏) within WeChat. Wait until the tab finishes loading. The `CCKeyDerivationPBKDF` call for `favorite.db` will appear in the log within a few seconds.
+
+  The `favorite.db` path is:
+
+  ```text
+  ~/Library/Containers/com.tencent.xinWeChat/Data/Documents/
+    xwechat_files/<your_wxid>/db_storage/favorite/favorite.db
+  ```
+
+  Read the first 16 bytes of this file to get the salt, then match it against the captured PBKDF2 calls in the frida log to identify the correct derived key.
+</Accordion>
+
+<Accordion title="WeChat 4.x changed the database table structure">
+  **Symptom:** `parse_favorites.py` exits with `[ERROR] 未找到收藏表 (FavItems 或 fav_db_item)`, or the parsed output has empty `title` and `desc` fields for all items.
+
+  **Cause:** WeChat 3.x used a two-table design: `FavItems` (metadata) joined with `FavDataItem` (content). WeChat 4.x replaced both with a single `fav_db_item` table where the `content` column holds an XML blob containing all metadata.
+
+  **Fix:** `parse_favorites.py` already handles both schemas automatically. On startup it queries `sqlite_master` for table names:
+
+  ```python
+  tables = [t[0] for t in conn.execute(
+      "SELECT name FROM sqlite_master WHERE type='table'"
+  ).fetchall()]
+
+  if "fav_db_item" in tables:
+      # WeChat 4.x path
+  elif "FavItems" in tables:
+      # WeChat 3.x path
+  ```
+
+  If you see the error, the database may still be encrypted. Confirm that decryption succeeded by opening the file in a SQLite browser and checking that readable text is visible.
+
+  <Info>
+    Tag tables also changed: WeChat 4.x uses `fav_tag_db_item` and `fav_bind_tag_db_item`. WeChat 3.x uses `FavTagDatas` and `FavBindTagDatas`. Both are handled automatically.
+  </Info>
+</Accordion>
+
+<Accordion title="XML field names are inconsistent across content types">
+  **Symptom:** Parsed items have blank `title` or `desc` even though the raw SQLite `content` column contains XML with visible text. Inspecting the XML manually shows the data is present but under different tag names than expected.
+
+  **Cause:** WeChat's XML schema is not uniform. The tag names differ by content type in ways that are not self-evident:
+
+  - Articles: `<pagetitle>` and `<pagedesc>`, not `<title>` and `<desc>`
+  - Chat logs: messages are nested as `<datalist><dataitem><datadesc>`, not a flat list
+  - Videos: `<datatitle>` lives *inside* `<dataitem>`, not at the top level
+  - HTML entities like `&#x0A;` (newline) are present and must be decoded
+
+  **Fix:** `parse_favorites.py` uses per-type extraction branches with the correct field names for each type. If you are writing your own parser, refer to the [Favorite Types](/reference/favorite-types) page for the complete per-type field mapping. The helper `_decode_xml_entities()` handles `html.unescape()` plus numeric `&#x...;` and `&#...;` patterns.
+
+  ```python
+  # Article — correct
+  title = _extract_xml_field(content, "pagetitle")
+
+  # Article — wrong, returns empty
+  title = _extract_xml_field(content, "title")
+  ```
+</Accordion>
+
+<Accordion title="JS quote nesting causes the browse section to silently break">
+  **Symptom:** The statistics charts render correctly, but the favorites browse grid below them is completely empty. No JavaScript error is visible in the console, or an unexpected string token error appears.
+
+  **Cause:** The generated HTML embeds Python f-strings inside JavaScript template literals. Inline event handlers that use single quotes — for example `onerror="this.style.display='none'"` — conflict with the surrounding double-quoted attribute and the Python f-string escaping, producing malformed JavaScript that fails silently.
+
+  **Fix:** Use `&quot;` for any quotes nested inside an HTML attribute value:
+
+  ```html
+  <!-- Wrong — breaks JS string parsing -->
+  onerror="this.style.display='none'"
+
+  <!-- Correct — &quot; survives the f-string and HTML attribute boundaries -->
+  onerror="this.style.display=&quot;none&quot;"
+  ```
+
+  This fix is already applied in the current `generate_report.py`. You only need to be aware of it if you are customising the HTML template.
+</Accordion>
+
+<Accordion title="Clicking cards does nothing when opened via file:// protocol">
+  **Symptom:** Opening `report.html` by double-clicking the file in Finder shows the charts correctly, but clicking on a favorites card does not open the detail modal.
+
+  **Cause:** Some browsers restrict inline `onclick` attribute handlers when the page is loaded under the `file://` protocol due to security policies around JavaScript execution context.
+
+  **Fix:** The report uses event delegation instead of inline handlers. Click listeners are attached to parent container elements with `addEventListener`, so the `file://` restriction does not apply:
+
+  ```javascript
+  // Wrong for file:// — inline onclick stripped by some browsers
+  <div onclick="showDetail(42)">...</div>
+
+  // Correct — event delegation works under file://
+  document.getElementById('items-grid').addEventListener('click', function(e) {
+    var card = e.target.closest('.item-card');
+    if (card && card.dataset.id) {
+      showDetail(parseInt(card.dataset.id));
+    }
+  });
+  ```
+
+  This fix is already applied. For the most reliable experience, serve the report over HTTP:
+
+  ```bash
+  cd ~/Downloads/wechat-favorites-report
+  python3 -m http.server 8765
+  open http://localhost:8765/report.html
+  ```
+</Accordion>
+
+<Accordion title="ECharts charts render as blank areas">
+  **Symptom:** The chart containers are visible as grey boxes but the charts themselves never draw — no axes, no data, no legend.
+
+  **Cause:** ECharts requires its container `<div>` to have an explicit pixel height set via CSS. If the height is `auto` or `0`, ECharts initialises but renders nothing.
+
+  **Fix:** All chart containers in `generate_report.py` have explicit heights set in the stylesheet:
+
+  ```css
+  .chart      { width: 100%; height: 360px; }
+  .chart-tall { height: 450px; }
+  ```
+
+  If you are embedding a chart in a custom layout, make sure the container has a non-zero height before calling `echarts.init()`. The report also calls `chart.resize()` on every `window` resize event to handle responsive layout changes.
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## frida-specific issues
+
+<AccordionGroup>
+
+<Accordion title="CCKeyDerivationPBKDF not found with DebugSymbol.fromName or findExportByName">
+  **Symptom:** `DebugSymbol.fromName('CCKeyDerivationPBKDF')` hangs indefinitely, or `Module.findExportByName(null, 'CCKeyDerivationPBKDF')` returns `null`.
+
+  **Cause:** `DebugSymbol.fromName` triggers a full symbol lookup that can block forever on newer macOS versions. `Module.findExportByName` returns null when the symbol has been stripped from the export table.
+
+  **Fix:** Enumerate loaded modules and their exports manually to locate the function address:
+
+  ```javascript
+  var targetFn = null;
+  Process.enumerateModules().forEach(function(mod) {
+    if (mod.name.indexOf('CommonCrypto') === -1 &&
+        mod.name.indexOf('Security') === -1 &&
+        mod.name.indexOf('libSystem') === -1) return;
+    mod.enumerateExports().forEach(function(exp) {
+      if (exp.name === 'CCKeyDerivationPBKDF') {
+        targetFn = exp.address;
+      }
+    });
+  });
+
+  if (targetFn) {
+    Interceptor.attach(targetFn, { onEnter: function(args) { /* ... */ } });
+  }
+  ```
+</Accordion>
+
+<Accordion title="frida attach mode hangs or crashes WeChat">
+  **Symptom:** `frida -p <pid>` attaches but WeChat freezes or the hook script never fires.
+
+  **Cause:** Attaching to a running WeChat process with Hardened Runtime enabled causes the process to detect the debugger and either freeze or terminate. Attach mode also misses any `CCKeyDerivationPBKDF` calls that happened before the hook was installed.
+
+  **Fix:** Use spawn mode instead. frida starts WeChat itself, installs the hook before any code runs, and then resumes execution:
+
+  ```bash
+  frida -f ~/Desktop/WeChat.app/Contents/MacOS/WeChat \
+        --no-pause \
+        -l frida_hook.js
+  ```
+
+  Spawn mode ensures the hook is in place before `favorite.db` could possibly be opened.
+</Accordion>
+
+<Accordion title='"Not allowed to attach to process" error'>
+  **Symptom:** `frida -p <pid>` returns `Error: Not allowed to attach to process`, or `task_for_pid` fails with error code 5.
+
+  **Cause:** The original WeChat binary from the App Store has the Hardened Runtime entitlement enabled. This prevents any external process — including frida and lldb — from attaching to it via `task_for_pid`.
+
+  **Fix:** Remove the Hardened Runtime restriction by re-signing the app copy with an ad-hoc identity and no entitlements:
+
+  ```bash
+  cp -R /Applications/WeChat.app ~/Desktop/WeChat.app
+  codesign --force --deep --sign - ~/Desktop/WeChat.app
+  ```
+
+  The `--sign -` flag means "sign with an ad-hoc identity" — it does not require a developer certificate. The resulting binary can be debugged and instrumented by frida running as the same user.
+</Accordion>
+
+</AccordionGroup>

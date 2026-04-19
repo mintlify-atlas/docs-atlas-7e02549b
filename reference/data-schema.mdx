@@ -1,0 +1,204 @@
+---
+title: "parse_favorites.py Output JSON Schema Reference"
+description: "Full schema for the JSON file produced by parse_favorites.py, covering every field in the items array and the computed stats object."
+---
+
+`parse_favorites.py` writes a single JSON file with two top-level keys: `items` and `stats`. The `items` array contains one object per WeChat favorite, normalised from whatever input format was provided. The `stats` object is computed from the full `items` array and drives every chart and summary card in the HTML report.
+
+```json Example top-level structure
+{
+  "items": [ ...],
+  "stats": { ... }
+}
+```
+
+---
+
+## Item schema
+
+Each element in the `items` array represents one saved WeChat favorite. Fields are populated differently depending on the content type — see [Favorite Types](/reference/favorite-types) for the per-type extraction logic.
+
+<ResponseField name="id" type="integer" required>
+  Local database primary key. For SQLite input this is `local_id` (WeChat 4.x) or `FavLocalID` (WeChat 3.x). For CSV and JSON input it is the row index starting at 1.
+</ResponseField>
+
+<ResponseField name="type" type="integer" required>
+  WeChat numeric type code. Known values: `1` (文本), `2` (图片), `3` (语音), `4` (视频), `5` (文章/链接), `6` (位置), `8` (文件), `14` (聊天记录), `16` (笔记), `17` (小程序). Unknown types are preserved as-is and resolved to `"其他"` in `type_name`.
+</ResponseField>
+
+<ResponseField name="type_name" type="string" required>
+  Human-readable Chinese label for the type code, for example `"文章/链接"` or `"聊天记录"`. Falls back to `"其他"` for unknown type codes.
+</ResponseField>
+
+<ResponseField name="source" type="string" required>
+  WeChat ID (`fromusr`) of the contact, public account, or group chat that was the origin of the content. Empty string when the source is not available. This field drives the "来源 Top 15" chart in the report.
+</ResponseField>
+
+<ResponseField name="timestamp" type="string | null" required>
+  ISO 8601 datetime string derived from the `update_time` Unix timestamp in the database, for example `"2025-11-03T22:17:00"`. `null` when the stored timestamp is missing, zero, or cannot be converted.
+</ResponseField>
+
+<ResponseField name="title" type="string" required>
+  Extracted display title. The extraction logic varies by type — articles use `<pagetitle>`, files use `<datatitle>`, text notes are hardcoded to `"文本笔记"`, and so on. See [Favorite Types](/reference/favorite-types) for details.
+</ResponseField>
+
+<ResponseField name="desc" type="string" required>
+  Description or content preview. For articles this is `<pagedesc>`. For files it includes the format and size. For chat logs it is a multi-line concatenation of all `<datadesc>` entries. Empty string when not available.
+</ResponseField>
+
+<ResponseField name="link" type="string" required>
+  Original URL for article/link items (type 5). Populated from `<link>` in the XML content, falling back to the `source_id` database column if the XML field is absent. Empty string for all other types.
+</ResponseField>
+
+<ResponseField name="thumb" type="string" required>
+  Thumbnail URL. Only `http://` or `https://` URLs are kept; any non-HTTP value is replaced with an empty string. For articles the primary source is `<pagethumb_url>`; a `<thumburl>` fallback is tried for all types. Most article thumbnails come from WeChat's public account CDN and require internet access to load.
+</ResponseField>
+
+<ResponseField name="tags" type="string[]" required>
+  Array of WeChat tag names applied to this item. Populated by joining tag tables (`fav_tag_db_item` + `fav_bind_tag_db_item` for WeChat 4.x, `FavTagDatas` + `FavBindTagDatas` for WeChat 3.x). Empty array when no tags are assigned or when the tag tables are absent.
+</ResponseField>
+
+<ResponseField name="search_key" type="string" required>
+  WeChat's internal search index key stored in the `SearchKey` column (WeChat 3.x only). Always an empty string for WeChat 4.x input and for JSON/CSV input unless the source data includes this field.
+</ResponseField>
+
+---
+
+## Stats schema
+
+The `stats` object is computed by `compute_stats()` and is written alongside `items` in the same file. All chart data in the HTML report is read directly from these fields.
+
+<ResponseField name="total" type="integer" required>
+  Total number of items in the `items` array.
+</ResponseField>
+
+<ResponseField name="first_date" type="string" required>
+  Date of the earliest item with a valid timestamp, formatted `"YYYY-MM-DD"`. The string `"未知"` when no items have timestamps.
+</ResponseField>
+
+<ResponseField name="last_date" type="string" required>
+  Date of the most recent item with a valid timestamp, formatted `"YYYY-MM-DD"`. The string `"未知"` when no items have timestamps.
+</ResponseField>
+
+<ResponseField name="span_days" type="integer" required>
+  Calendar days between `first_date` and `last_date` inclusive, calculated as `(last_dt - first_dt).days + 1`. `0` when timestamps are unavailable.
+</ResponseField>
+
+<ResponseField name="daily_avg" type="float" required>
+  Average items saved per day, rounded to one decimal place. Calculated as `total / max(span_days, 1)` to avoid division by zero.
+</ResponseField>
+
+<ResponseField name="type_dist" type="array" required>
+  Content-type distribution, sorted by count descending.
+
+  <Expandable title="array item structure">
+    <ResponseField name="name" type="string">
+      Type name string, e.g. `"文章/链接"`.
+    </ResponseField>
+    <ResponseField name="value" type="integer">
+      Number of items with this type.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="source_top" type="array" required>
+  Top 20 sources by item count, sorted descending.
+
+  <Expandable title="array item structure">
+    <ResponseField name="name" type="string">
+      WeChat ID or display name of the source.
+    </ResponseField>
+    <ResponseField name="value" type="integer">
+      Number of items from this source.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="monthly_trend" type="array" required>
+  Monthly item counts in chronological order.
+
+  <Expandable title="array item structure">
+    <ResponseField name="month" type="string">
+      Month string formatted `"YYYY-MM"`.
+    </ResponseField>
+    <ResponseField name="count" type="integer">
+      Number of items saved in that month.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="hour_dist" type="array" required>
+  Exactly 24 entries, one per hour of the day (0–23), in order.
+
+  <Expandable title="array item structure">
+    <ResponseField name="hour" type="integer">
+      Hour of day, 0–23.
+    </ResponseField>
+    <ResponseField name="count" type="integer">
+      Number of items saved during this hour. `0` for hours with no activity.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="weekday_dist" type="array" required>
+  Exactly 7 entries, one per day of the week starting Monday, using Chinese day names.
+
+  <Expandable title="array item structure">
+    <ResponseField name="day" type="string">
+      Day name: `"周一"`, `"周二"`, `"周三"`, `"周四"`, `"周五"`, `"周六"`, or `"周日"`.
+    </ResponseField>
+    <ResponseField name="count" type="integer">
+      Number of items saved on this weekday. `0` for days with no activity.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="heatmap" type="array" required>
+  168 entries — all 7 weekday × 24 hour combinations — for the activity heatmap chart. Every combination is present even if the count is zero.
+
+  <Expandable title="array item structure">
+    Each entry is a three-element array `[hour, weekday, count]`:
+
+    - `hour` (integer 0–23): Hour of day.
+    - `weekday` (integer 0–6): Weekday index where 0 = Monday and 6 = Sunday.
+    - `count` (integer): Number of items saved at this hour/weekday combination.
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="busiest_day" type="string" required>
+  The calendar date with the most items saved, formatted `"YYYY-MM-DD"`. The string `"未知"` when no timestamps are available.
+</ResponseField>
+
+<ResponseField name="busiest_count" type="integer" required>
+  Number of items saved on `busiest_day`. `0` when timestamps are unavailable.
+</ResponseField>
+
+<ResponseField name="keywords" type="array" required>
+  Up to 80 keywords extracted from the concatenated `title` and `desc` text of all items. Words shorter than 2 characters (Chinese) or 3 characters (Latin) are excluded. A hardcoded stopword list filters common Chinese and English function words.
+
+  <Expandable title="array item structure">
+    <ResponseField name="name" type="string">
+      Keyword string (lowercased for Latin words).
+    </ResponseField>
+    <ResponseField name="value" type="integer">
+      Frequency count across all item titles and descriptions.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="tag_dist" type="array" required>
+  Top 30 WeChat tags by usage count, sorted descending. Empty array when no items have tags.
+
+  <Expandable title="array item structure">
+    <ResponseField name="name" type="string">
+      Tag name as stored in the WeChat tag table.
+    </ResponseField>
+    <ResponseField name="value" type="integer">
+      Number of items with this tag.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="has_tags" type="boolean" required>
+  `true` when `tag_dist` has at least one entry. The HTML report uses this flag to decide whether to render the tag cloud section.
+</ResponseField>

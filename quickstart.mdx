@@ -1,80 +1,255 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: "Generate your WeChat Favorites report in minutes"
+description: "Get from encrypted favorite.db to an interactive HTML report using Claude Code's one-command flow or the manual step-by-step pipeline on macOS."
 ---
 
-## Get started in three steps
+This guide takes you from a locked WeChat database to a fully interactive HTML report. There are two paths: **Path A** uses Claude Code to run the entire pipeline automatically in a single prompt, and **Path B** walks you through each command manually so you understand exactly what's happening at every stage.
 
-Get your documentation site running locally and make your first customization.
-
-### Step 1: Set up your local environment
-
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
-
-### Step 2: Deploy your changes
-
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
-
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
-
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
-
-### Step 3: Go live
-
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
-
-## Next steps
-
-Now that you have your docs running, explore these key features:
-
-<CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
-</CardGroup>
+<Info>
+  The manual commands below assume you are running the scripts from the cloned repository's `scripts/` directory (i.e., `cd scripts/` first). If you installed the Claude Code skill, use the path `~/.claude/skills/wechat-favorites-viz/scripts/` instead.
+</Info>
 
 <Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
+  Key extraction requires macOS with WeChat 4.x installed. If you already have a decrypted `favorite.db`, jump straight to [Parse & Report](/guides/parse-favorites).
 </Note>
+
+<Tabs>
+  <Tab title="Path A — Claude Code (automated)">
+
+Claude Code reads the skill definition and runs every step for you — key extraction, decryption, parsing, and report generation — without you typing a single command.
+
+<Steps>
+  <Step title="Install dependencies">
+    Open your terminal and install the three Python packages the pipeline needs:
+
+    ```bash
+    pip3 install frida frida-tools pycryptodome
+    ```
+  </Step>
+
+  <Step title="Open WeChat to the Favorites tab">
+    The encryption key for `favorite.db` is only loaded into memory when you navigate to the **Favorites** screen inside WeChat. Make sure WeChat is open and showing your favorites list before the next step — otherwise Frida won't capture the key.
+
+    <Warning>
+      Do not close WeChat or leave the Favorites screen until key extraction finishes (about 60–120 seconds).
+    </Warning>
+  </Step>
+
+  <Step title="Trigger the skill in Claude Code">
+    In Claude Code, type any of the following phrases to start the automated flow:
+
+    ```
+    微信收藏可视化
+    ```
+
+    Claude will:
+    1. Copy WeChat to `~/Desktop` and re-sign it to remove Hardened Runtime restrictions
+    2. Spawn the copy under Frida and hook `CCKeyDerivationPBKDF` to capture PBKDF2 keys
+    3. Match the captured key to `favorite.db` via salt comparison
+    4. Decrypt the database page by page (AES-256-CBC, HMAC-SHA512)
+    5. Run `parse_favorites.py` to produce `data.json`
+    6. Run `generate_report.py` to produce `report.html`
+    7. Start a local HTTP server and open the report in your browser
+  </Step>
+
+  <Step title="View your report">
+    Claude opens the report automatically. If you need to reopen it:
+
+    ```bash
+    cd ~/Downloads/wechat-favorites-report
+    python3 -m http.server 8765
+    open http://localhost:8765/report.html
+    ```
+
+    <Tip>
+      Always serve the report over HTTP rather than opening the file directly. Some interactive features — card click handlers and event delegation — are restricted under the `file://` protocol.
+    </Tip>
+  </Step>
+</Steps>
+
+  </Tab>
+
+  <Tab title="Path B — Manual step by step">
+
+Run each stage yourself for full visibility and control over what's happening.
+
+<Steps>
+  <Step title="Install dependencies">
+    ```bash
+    pip3 install frida frida-tools pycryptodome
+    ```
+
+    | Package | Purpose |
+    |---|---|
+    | `frida` + `frida-tools` | Hook WeChat's PBKDF2 calls to extract the database key |
+    | `pycryptodome` | AES-256-CBC decryption of the SQLCipher 4 database |
+  </Step>
+
+  <Step title="Copy and re-sign WeChat">
+    WeChat from the App Store runs under Hardened Runtime, which blocks Frida from attaching. Copy the app to your Desktop and apply an ad-hoc signature to remove the restriction:
+
+    ```bash
+    cp -R /Applications/WeChat.app ~/Desktop/WeChat.app
+    codesign --force --deep --sign - ~/Desktop/WeChat.app
+    ```
+
+    <Note>
+      You need to redo this step after every WeChat update, because the app bundle changes.
+    </Note>
+  </Step>
+
+  <Step title="Extract the encryption key">
+    Close the original WeChat, then run the Frida script from the skill to spawn the re-signed copy and hook its PBKDF2 calls:
+
+    ```bash
+    killall WeChat 2>/dev/null; sleep 2
+    ```
+
+    After WeChat opens, **log in and navigate to the Favorites tab**. The database key is only loaded when the Favorites screen is first shown. Wait at least 60 seconds for the hook to capture it.
+
+    Frida writes all captured key derivations to:
+
+    ```
+    /tmp/wechat_frida_keys.log
+    ```
+
+    Each entry looks like:
+
+    ```
+    rounds=256000
+    pw=<hex>
+    salt=<hex>
+    dk=<hex>
+    ```
+
+    The key for `favorite.db` is the `dk` value from the entry whose `salt` matches the first 16 bytes of your database file.
+
+    <Warning>
+      Do not run Frida with `sudo`. WeChat stores user data under `~/Library`; running as root redirects data paths to `/var/root` and the key won't match.
+    </Warning>
+  </Step>
+
+  <Step title="Locate your favorite.db">
+    Your encrypted database is at:
+
+    ```
+    ~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/<wxid>/db_storage/favorite/favorite.db
+    ```
+
+    Replace `<wxid>` with your WeChat user ID folder (the only subfolder in `xwechat_files/`).
+
+    <CodeGroup>
+      ```bash Find your wxid
+      ls ~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/
+      ```
+
+      ```bash Full database path (example)
+      ~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/wxid_abc123/db_storage/favorite/favorite.db
+      ```
+    </CodeGroup>
+  </Step>
+
+  <Step title="Decrypt the database">
+    The decryption logic is embedded in `parse_favorites.py`. Once you have the key from the Frida log (the `dk` hex value for the entry matching `favorite.db`'s salt), the script handles page-by-page AES-256-CBC decryption automatically when you pass a `.db` file.
+
+    SQLCipher 4 parameters used internally:
+
+    | Parameter | Value |
+    |---|---|
+    | Cipher | AES-256-CBC |
+    | HMAC | SHA-512 |
+    | PBKDF2 rounds | 256,000 |
+    | Page size | 4,096 bytes |
+    | Reserve bytes | 80 bytes |
+  </Step>
+
+  <Step title="Parse your favorites">
+    Convert the decrypted database to structured JSON. The parser detects WeChat 3.x (`FavItems`) and 4.x (`fav_db_item`) table schemas automatically:
+
+    ```bash
+    python3 parse_favorites.py \
+      --input "<path to decrypted favorite.db>" \
+      --output "<output dir>/data.json"
+    ```
+
+    The script prints progress to stderr:
+
+    ```
+    [INFO] 数据库表: ['fav_db_item', 'fav_tag_db_item', 'fav_bind_tag_db_item']
+    [INFO] 检测到 WeChat 4.x 格式 (fav_db_item)
+    [INFO] 解析到 847 条收藏记录
+    [OK] 数据已保存到: /path/to/data.json
+    ```
+
+    <Tip>
+      The parser also accepts `.csv` and `.json` exports if you have favorites data in another format. Pass the file path — the script detects the format from the extension.
+    </Tip>
+  </Step>
+
+  <Step title="Generate the HTML report">
+    ```bash
+    python3 generate_report.py \
+      --input "<output dir>/data.json" \
+      --output "<output dir>/report.html"
+    ```
+
+    The output is a single self-contained HTML file with ECharts charts inlined. You can share this file directly — no server required to view it (though serving it over HTTP is recommended for full interactivity).
+  </Step>
+
+  <Step title="Open the report">
+    Start a local HTTP server from your output directory, then open the report:
+
+    ```bash
+    cd <output dir> && python3 -m http.server 8765
+    open http://localhost:8765/report.html
+    ```
+
+    <Tip>
+      Use `python3 -m http.server 8765 &` (with `&`) to run the server in the background so you can keep using the same terminal.
+    </Tip>
+  </Step>
+</Steps>
+
+  </Tab>
+</Tabs>
+
+## What the report shows
+
+Once the report loads you get a full picture of your WeChat favorites history:
+
+- **Statistics cards** — total count, days spanned, daily average, and number of unique sources
+- **Highlight cards** — your busiest day, most-saved source, and dominant content type
+- **Monthly trend** — line and area chart across your full history
+- **Content type distribution** — donut chart across articles, images, videos, files, notes, chat logs, and more
+- **Top 15 sources** — horizontal bar chart of the accounts and contacts you save from most
+- **Activity heatmap** — weekday × hour grid showing your peak saving times
+- **Word cloud** — keywords extracted from titles and descriptions
+- **Tag cloud** — all WeChat favorite tags you've applied to items
+- **Browsable gallery** — filter by type or tag, full-text search, sort by date or source, paginate, and open a detail modal for each item
+
+## Try it with demo data
+
+If you don't have a WeChat database yet, generate 500 synthetic favorites to preview the report:
+
+```bash
+python3 demo_data.py
+```
+
+This writes `~/Downloads/wechat-favorites-report/demo_raw.json`. The demo output is a bare JSON array, so run it through `parse_favorites.py` first to compute stats, then generate the report:
+
+```bash
+python3 parse_favorites.py \
+  --input ~/Downloads/wechat-favorites-report/demo_raw.json \
+  --output ~/Downloads/wechat-favorites-report/data.json
+python3 generate_report.py \
+  --input ~/Downloads/wechat-favorites-report/data.json \
+  --output ~/Downloads/wechat-favorites-report/report.html
+cd ~/Downloads/wechat-favorites-report && python3 -m http.server 8765
+open http://localhost:8765/report.html
+```
+
+## Known limitations
+
+- Images, videos, and files are stored in WeChat's CDN in an encrypted format. The report shows metadata but cannot display the original media content.
+- Article thumbnails load from WeChat's public CDN and require an internet connection.
+- Key extraction only works on macOS and requires a Frida-compatible (ad-hoc signed) copy of WeChat.

@@ -1,97 +1,73 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "WeChat Favorites Report Documentation"
+description: "Documentation for WeChat Favorites Report — a Python pipeline to decrypt, parse, and visualize WeChat favorites as an interactive HTML report on macOS."
 ---
 
-## Setting up
+WeChat Favorites Report is an end-to-end Python pipeline that unlocks the encrypted SQLite database on your Mac, parses every saved item, and produces a standalone HTML visualization you can open in any browser. It handles everything from low-level key extraction via Frida to chart rendering with ECharts — no cloud, no third-party services, fully local.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Run the full pipeline in minutes with Claude Code or step-by-step manually
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Key Extraction" icon="key" href="/guides/key-extraction">
+    Hook WeChat's PBKDF2 calls with Frida to capture the database encryption key
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Parse & Report" icon="chart-bar" href="/guides/parse-favorites">
+    Convert your decrypted database into structured JSON and a visual HTML report
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="CLI Reference" icon="terminal" href="/reference/cli-commands">
+    Full reference for parse_favorites.py and generate_report.py flags
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What the report includes
 
-Everything you need to create world-class documentation.
+Once generated, the HTML report gives you a complete picture of your WeChat favorites history:
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+- **Statistics dashboard** — total count, date range, daily average, and busiest day
+- **Monthly trend** — line + area chart across your full history
+- **Content type distribution** — donut chart (articles, images, videos, chat logs, files, notes…)
+- **Top 15 sources** — horizontal bar chart of your most-saved accounts and contacts
+- **Activity heatmap** — hour × weekday grid showing when you save most
+- **Word cloud** — keywords extracted from titles and descriptions
+- **Tag cloud** — all WeChat favorite tags you've applied
+- **Browsable gallery** — filter by type or tag, full-text search, sort, paginate, and open a detail modal per item
 
-## Need inspiration?
+## How it works
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+```
+WeChat Mac client  →  encrypted favorite.db (SQLCipher 4)
+       ↓  frida hook CCKeyDerivationPBKDF
+    Key extraction  →  PBKDF2-derived enc_key
+       ↓  Python AES-256-CBC page-by-page decryption
+    Plaintext SQLite  →  XML parsing (10 content types)
+       ↓  generate_report.py
+    Single-file HTML report (ECharts + interactive browser)
+```
+
+## Prerequisites
+
+- macOS (Apple Silicon or Intel) with WeChat 4.x installed
+- Python 3.9+
+- `pip3 install frida frida-tools pycryptodome`
+
+<Note>
+  Key extraction only works on macOS. If you already have a decrypted `favorite.db`, you can skip directly to the [parse step](/guides/parse-favorites) on any platform.
+</Note>
+
+## Getting started
+
+<Steps>
+  <Step title="Extract the encryption key">
+    Use Frida to hook WeChat's PBKDF2 calls and capture the key for `favorite.db`. See [Key Extraction](/guides/key-extraction).
+  </Step>
+  <Step title="Decrypt the database">
+    Use the captured key to decrypt the SQLCipher 4 database page by page. See [Decryption](/guides/decryption).
+  </Step>
+  <Step title="Parse your favorites">
+    Run `parse_favorites.py` to convert the plaintext SQLite database into structured JSON. See [Parse Favorites](/guides/parse-favorites).
+  </Step>
+  <Step title="Generate the report">
+    Run `generate_report.py` to produce the interactive HTML report. See [Generate Report](/guides/generate-report).
+  </Step>
+</Steps>

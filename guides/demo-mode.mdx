@@ -1,0 +1,164 @@
+---
+title: "Demo Mode: Test the Pipeline with Synthetic Favorites Data"
+description: "Learn how demo_data.py generates 500 realistic synthetic WeChat favorites so you can run and test the full report pipeline without a real database."
+---
+
+Demo mode lets you run the complete WeChat Favorites Report pipeline—parse, generate, serve—without touching a real WeChat database. `demo_data.py` produces 500 synthetic favorites that mirror the structure, content types, time patterns, and source diversity of a real dataset.
+
+## What demo mode generates
+
+Running `demo_data.py` produces a flat JSON array (not the `{items, stats}` envelope—that is added by `parse_favorites.py` in the next step). Each synthetic item has the same schema accepted by `parse_favorites.py --input`:
+
+```json
+[
+  {
+    "id": 1,
+    "type": 5,
+    "type_name": "文章/链接",
+    "source": "机器之心",
+    "timestamp": "2024-08-22T21:14:00",
+    "title": "GPT-5 发布：多模态能力全面升级",
+    "desc": "来自 36氪 的深度文章",
+    "search_key": "",
+    "tags": ["AI", "技术"]
+  }
+]
+```
+
+### Content type distribution
+
+The synthetic data is weighted to match typical real-world WeChat favorites usage:
+
+| Type | Code | Share |
+|------|------|-------|
+| 文章/链接 | 5 | ~60% |
+| 图片 | 2 | ~15% |
+| 视频 | 4 | ~8% |
+| 笔记 | 16 | ~7% |
+| 文本 | 1 | ~5% |
+| 文件 | 8 | ~3% |
+| 聊天记录 | 14 | ~2% |
+
+### Realistic article titles
+
+Articles draw from a pool of 25 Chinese tech-media headlines covering AI, programming languages, productivity, frontend frameworks, cloud infrastructure, and indie development:
+
+- `GPT-5 发布：多模态能力全面升级`
+- `Claude 4 深度评测：代码能力遥遥领先`
+- `MCP 协议详解：AI Agent 的连接标准`
+- `Rust 入门指南：系统编程的未来`
+- `独立开发者如何做到月入十万`
+- `TypeScript 5.0 新特性解读`
+- … and 19 more
+
+### Sources
+
+Items are attributed to 23 realistic sources mixing Chinese tech publications, developer blogs, and chat contacts:
+
+- Publications: 机器之心, 少数派, 36氪, 量子位, InfoQ, 极客公园, 虎嗅, 爱范儿, 品玩, PingWest
+- Developer blogs: 阮一峰的网络日志, 酷壳, Y Combinator, TechCrunch
+- Company tech blogs: 美团技术团队, 阿里技术, 字节跳动技术, 腾讯技术工程
+- Contacts and groups: 张三, 李四, 工作群, AI讨论群, 读书分享群
+
+### Time distribution
+
+Timestamps are spread randomly across a three-year window (2023-03-01 to 2026-04-10), with an evening-weighted hour distribution:
+
+```python
+hour_weights = [1]*6 + [3]*2 + [5]*4 + [3]*2 + [2]*2 + [4]*3 + [8]*3 + [5]*2
+```
+
+Late evening hours (21:00–23:00) are eight times more likely than early morning (00:00–05:00), producing a realistic heatmap in the generated report.
+
+### Tags
+
+About 40% of items receive 1–3 tags sampled from:
+
+`AI`, `编程`, `设计`, `产品`, `读书`, `工具`, `效率`, `创业`, `技术`, `前端`, `后端`, `数据`
+
+## Running demo mode
+
+```bash
+python3 demo_data.py
+```
+
+Output is written to:
+
+```
+~/Downloads/wechat-favorites-report/demo_raw.json
+```
+
+The directory is created automatically. No arguments are accepted.
+
+## Full pipeline with demo data
+
+<Steps>
+
+<Step title="Generate synthetic data">
+```bash
+python3 demo_data.py
+```
+Creates `~/Downloads/wechat-favorites-report/demo_raw.json` with 500 items.
+</Step>
+
+<Step title="Parse into structured JSON">
+```bash
+python3 parse_favorites.py \
+  --input ~/Downloads/wechat-favorites-report/demo_raw.json \
+  --output ~/Downloads/wechat-favorites-report/data.json
+```
+Produces the `{items, stats}` envelope with computed analytics.
+</Step>
+
+<Step title="Generate the HTML report">
+```bash
+python3 generate_report.py \
+  --input ~/Downloads/wechat-favorites-report/data.json \
+  --output ~/Downloads/wechat-favorites-report/report.html
+```
+</Step>
+
+<Step title="Serve and open the report">
+```bash
+cd ~/Downloads/wechat-favorites-report && python3 -m http.server 8765
+open http://localhost:8765/report.html
+```
+</Step>
+
+</Steps>
+
+<Note>
+`parse_favorites.py` auto-detects the `.json` extension and invokes `parse_json()`, so the demo output is parsed correctly without any extra flags.
+</Note>
+
+## One-liner pipeline
+
+If you want to run all four steps sequentially in a single shell command:
+
+```bash
+python3 demo_data.py && \
+python3 parse_favorites.py \
+  --input ~/Downloads/wechat-favorites-report/demo_raw.json \
+  --output ~/Downloads/wechat-favorites-report/data.json && \
+python3 generate_report.py \
+  --input ~/Downloads/wechat-favorites-report/data.json \
+  --output ~/Downloads/wechat-favorites-report/report.html && \
+cd ~/Downloads/wechat-favorites-report && python3 -m http.server 8765
+```
+
+Then open `http://localhost:8765/report.html` in your browser.
+
+## Differences from a real database
+
+| Aspect | Demo data | Real `favorite.db` |
+|--------|-----------|-------------------|
+| Input format | Flat JSON array | Encrypted SQLite |
+| Decryption required | No | Yes (frida + PyCryptodome) |
+| Thumbnail URLs | Empty | WeChat CDN URLs |
+| Article links | Empty | Real `mp.weixin.qq.com` URLs |
+| Content XML parsing | Not applicable | Required for 4.x |
+| Tag resolution | Inline in JSON | Join across three tables |
+
+<Tip>
+Demo mode is the fastest way to verify that your Python environment is correctly set up, or to preview what the report looks like before you have a real decrypted database available.
+</Tip>

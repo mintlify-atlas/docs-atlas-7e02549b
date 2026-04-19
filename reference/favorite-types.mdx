@@ -1,0 +1,365 @@
+---
+title: "WeChat Favorite Content Types and XML Parsing"
+description: "All ten WeChat favorite type codes, their Chinese and English names, the XML fields extracted for each, and example parsed item structures."
+---
+
+WeChat assigns a numeric type code to every saved favorite. `parse_favorites.py` reads this code from the `type` column of the database and uses it to choose which XML fields to extract from the `content` column. The extracted fields are normalised into the `title`, `desc`, `link`, and `thumb` fields of each output item.
+
+The complete type map defined in the script:
+
+| Code | `type_name` | English |
+|------|-------------|---------|
+| 1 | 文本 | Text note |
+| 2 | 图片 | Image |
+| 3 | 语音 | Voice message |
+| 4 | 视频 | Video |
+| 5 | 文章/链接 | Article / link |
+| 6 | 位置 | Location |
+| 8 | 文件 | File |
+| 14 | 聊天记录 | Chat log |
+| 16 | 笔记 | Note |
+| 17 | 小程序 | Mini-program |
+
+Any code not in this table produces `type_name = "其他"` and falls through to the generic fallback extraction logic.
+
+---
+
+## Type 5 — 文章/链接 (Article / link)
+
+The most common type. Represents a saved article from a WeChat public account or an external URL shared in a chat.
+
+**XML fields extracted:**
+
+- `<pagetitle>` → `title`
+- `<pagedesc>` → `desc`
+- `<link>` → `link` (falls back to the `source_id` database column if absent)
+- `<pagethumb_url>` → `thumb`
+
+<Note>
+  The title tag is `<pagetitle>`, not `<title>`. This was one of the early parsing pitfalls discovered during development — the WeChat XML schema does not use generic tag names for articles.
+</Note>
+
+**Example parsed item:**
+
+```json
+{
+  "id": 42,
+  "type": 5,
+  "type_name": "文章/链接",
+  "source": "gh_机器之心",
+  "timestamp": "2025-09-14T21:33:00",
+  "title": "GPT-5 发布：多模态能力全面升级",
+  "desc": "OpenAI 最新旗舰模型，在推理、视觉和代码生成方面全面超越前代。",
+  "link": "https://mp.weixin.qq.com/s/abc123",
+  "thumb": "https://mmbiz.qpic.cn/mmbiz_jpg/abc.jpg",
+  "tags": ["AI"],
+  "search_key": ""
+}
+```
+
+---
+
+## Type 1 — 文本 (Text note)
+
+A plain-text message or note saved from a conversation.
+
+**XML fields extracted:**
+
+- `title` is hardcoded to `"文本笔记"`
+- `<desc>` → `desc`
+
+**Example parsed item:**
+
+```json
+{
+  "id": 7,
+  "type": 1,
+  "type_name": "文本",
+  "source": "wxid_friend01",
+  "timestamp": "2024-03-22T09:11:00",
+  "title": "文本笔记",
+  "desc": "记得看 Anthropic 的 MCP 文档",
+  "link": "",
+  "thumb": "",
+  "tags": [],
+  "search_key": ""
+}
+```
+
+---
+
+## Type 14 — 聊天记录 (Chat log)
+
+A merged forwarded chat log, containing multiple individual messages from a conversation.
+
+**XML fields extracted:**
+
+The parser finds all `<dataitem>` blocks within `<datalist>` using `re.findall(r'<dataitem[^>]*>(.*?)</dataitem>', ...)`. For each `<dataitem>` it extracts:
+
+- `<datadesc>` — message content
+- `<datasrcname>` — sender display name
+- `<datasrctime>` — message timestamp
+
+Each message is formatted as `"{datasrcname} ({datasrctime}): {datadesc}"` and joined with double newlines. The `title` is set to `"聊天记录 (N 条消息)"` where N is the number of messages that had non-empty `<datadesc>` content.
+
+<Note>
+  The outer container tag is `<datalist>`, not a flat list. Individual message items live inside `<dataitem>` sub-elements, each of which has its own `<datasrcname>`, `<datasrctime>`, and `<datadesc>` children. Flattening this structure was one of the primary XML parsing challenges noted in the architecture docs.
+</Note>
+
+**Example parsed item:**
+
+```json
+{
+  "id": 301,
+  "type": 14,
+  "type_name": "聊天记录",
+  "source": "wxid_groupchat",
+  "timestamp": "2025-01-10T18:45:00",
+  "title": "聊天记录 (3 条消息)",
+  "desc": "张三 (18:30): 这个方案怎么样？\n\n李四 (18:32): 可以，我看了一下\n\n张三 (18:35): 好，我来落地",
+  "link": "",
+  "thumb": "",
+  "tags": ["产品"],
+  "search_key": ""
+}
+```
+
+---
+
+## Type 8 — 文件 (File)
+
+A document, spreadsheet, PDF, or other file attachment saved from a chat.
+
+**XML fields extracted:**
+
+- `<datatitle>` → `title`
+- `<datafmt>` — file format, uppercased and prepended with `"文件类型: "`
+- `<fullsize>` — raw byte count, converted to MB (if ≥ 1 MB) or KB
+
+Both format and size are concatenated into `desc`. `link` and `thumb` are empty.
+
+**Example parsed item:**
+
+```json
+{
+  "id": 88,
+  "type": 8,
+  "type_name": "文件",
+  "source": "wxid_colleague",
+  "timestamp": "2025-04-02T10:07:00",
+  "title": "Q1产品复盘.pdf",
+  "desc": "文件类型: PDF\n文件大小: 2.3 MB",
+  "link": "",
+  "thumb": "",
+  "tags": [],
+  "search_key": ""
+}
+```
+
+---
+
+## Type 2 — 图片 (Image)
+
+An image saved from a chat or shared via WeChat.
+
+**XML fields extracted:**
+
+- `<datatitle>` → `title` (falls back to `"收藏图片"` if absent)
+- `<datafmt>` — image format (defaults to `"图片"` if absent)
+- `<fullsize>` — byte count converted to KB
+- `<realchatname>` → source display name (falls back to `<fromusr>`)
+- `<datadesc>` — optional caption
+
+The `desc` field combines format, size, and source into a `|`-delimited metadata string. If a caption is present it is prepended on its own line.
+
+<Warning>
+  Image content itself is stored encrypted on WeChat's CDN. The report can display `<pagethumb_url>` thumbnails for articles, but image favorites only have metadata — no actual pixel data is included in the parsed output.
+</Warning>
+
+**Example parsed item:**
+
+```json
+{
+  "id": 120,
+  "type": 2,
+  "type_name": "图片",
+  "source": "wxid_friend02",
+  "timestamp": "2024-11-28T20:14:00",
+  "title": "收藏图片",
+  "desc": "格式: jpg | 大小: 412 KB | 来自: wxid_friend02",
+  "link": "",
+  "thumb": "",
+  "tags": [],
+  "search_key": ""
+}
+```
+
+---
+
+## Type 4 — 视频 (Video)
+
+A video clip saved from a chat.
+
+**XML fields extracted:**
+
+- `<datatitle>` → `title` (falls back to `"收藏视频"` if absent)
+- `<datadesc>` → `desc`
+- `<realchatname>` → appended to `desc` as `"\n来自: {name}"` (falls back to `<fromusr>`)
+
+The source name is only appended if it is not already present in `desc`.
+
+**Example parsed item:**
+
+```json
+{
+  "id": 55,
+  "type": 4,
+  "type_name": "视频",
+  "source": "wxid_friend03",
+  "timestamp": "2025-02-17T22:51:00",
+  "title": "收藏视频",
+  "desc": "来自: wxid_friend03",
+  "link": "",
+  "thumb": "",
+  "tags": [],
+  "search_key": ""
+}
+```
+
+---
+
+## Type 3 — 语音 (Voice message)
+
+A voice clip saved from a chat.
+
+**XML fields extracted:**
+
+- `title` is hardcoded to `"语音消息"`
+- `<datadesc>` → `desc` (falls back to `"语音收藏"` if absent)
+
+**Example parsed item:**
+
+```json
+{
+  "id": 19,
+  "type": 3,
+  "type_name": "语音",
+  "source": "wxid_friend04",
+  "timestamp": "2023-07-05T15:22:00",
+  "title": "语音消息",
+  "desc": "语音收藏",
+  "link": "",
+  "thumb": "",
+  "tags": [],
+  "search_key": ""
+}
+```
+
+---
+
+## Type 6 — 位置 (Location)
+
+A map pin or address shared in a conversation and saved to favorites.
+
+**XML fields extracted:**
+
+- `<poiname>` → `title` (falls back to `"位置收藏"` if absent)
+- `<poiaddress>` → `desc` (falls back to `<label>` if absent)
+
+**Example parsed item:**
+
+```json
+{
+  "id": 66,
+  "type": 6,
+  "type_name": "位置",
+  "source": "wxid_friend05",
+  "timestamp": "2024-06-18T12:00:00",
+  "title": "字节跳动北京总部",
+  "desc": "北京市海淀区知春路甲 48 号",
+  "link": "",
+  "thumb": "",
+  "tags": [],
+  "search_key": ""
+}
+```
+
+---
+
+## Type 16 — 笔记 (Note)
+
+A note created directly in WeChat's built-in notepad.
+
+**XML fields extracted:**
+
+- `<datatitle>` → `title` (falls back to `"笔记"` if absent)
+- `<datadesc>` → `desc`
+
+**Example parsed item:**
+
+```json
+{
+  "id": 210,
+  "type": 16,
+  "type_name": "笔记",
+  "source": "self",
+  "timestamp": "2025-05-30T09:00:00",
+  "title": "读书笔记：思考快与慢",
+  "desc": "系统 1 是快速、自动、无意识的思维；系统 2 是缓慢、审慎、有意识的思维。",
+  "link": "",
+  "thumb": "",
+  "tags": ["读书"],
+  "search_key": ""
+}
+```
+
+---
+
+## Type 17 — 小程序 (Mini-program)
+
+A WeChat Mini Program page saved to favorites.
+
+**XML fields extracted:**
+
+- `<pagetitle>` → `title` (falls back to `<sourcename>`, then to `"小程序"`)
+- `<pagedesc>` → `desc`
+
+**Example parsed item:**
+
+```json
+{
+  "id": 99,
+  "type": 17,
+  "type_name": "小程序",
+  "source": "gh_miniprogram01",
+  "timestamp": "2025-08-11T16:40:00",
+  "title": "腾讯文档",
+  "desc": "在线协作文档工具",
+  "link": "",
+  "thumb": "",
+  "tags": [],
+  "search_key": ""
+}
+```
+
+---
+
+## Other / unknown types
+
+Any type code not listed above uses a generic fallback extraction chain:
+
+- `title`: first non-empty result of `<title>` → `<pagetitle>` → `<datatitle>` → `<nickname>`
+- `desc`: first non-empty result of `<desc>` → `<pagedesc>` → `<datadesc>`
+
+The `type_name` is set to `"其他"` for all unrecognised codes.
+
+---
+
+## Thumbnail extraction (all types)
+
+After the type-specific extraction block runs, a universal thumbnail pass is applied:
+
+1. If `thumb` is still empty, try `<pagethumb_url>` then `<thumburl>`.
+2. If the resulting URL does not start with `http`, discard it and set `thumb` to `""`.
+
+This ensures only valid CDN URLs are included and that local file paths or relative paths never appear in the output.

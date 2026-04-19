@@ -1,0 +1,170 @@
+---
+title: "CLI Command Reference for WeChat Favorites Report"
+description: "Complete argument reference for parse_favorites.py, generate_report.py, and demo_data.py — the three scripts that power the WeChat Favorites Report pipeline."
+---
+
+The WeChat Favorites Report toolchain is built around three Python scripts. `parse_favorites.py` reads raw data from a decrypted SQLite database, a CSV export, or an existing JSON file and normalises it into a single structured JSON. `generate_report.py` consumes that JSON and produces a self-contained HTML report with ECharts visualisations. `demo_data.py` generates 500 synthetic items so you can explore the report without touching real WeChat data.
+
+---
+
+## parse_favorites.py
+
+Parses a decrypted `favorite.db` SQLite file (WeChat 3.x or 4.x), a CSV, or a JSON array into a unified output JSON containing an `items` array and a `stats` object.
+
+<CodeGroup>
+
+```bash From a decrypted SQLite database
+python3 parse_favorites.py \
+  --input ~/Desktop/favorite_decrypted.db \
+  --output ~/Downloads/wechat-favorites-report/data.json
+```
+
+```bash From a CSV file
+python3 parse_favorites.py \
+  --input ~/Desktop/favorites_export.csv \
+  --output ~/Downloads/wechat-favorites-report/data.json
+```
+
+```bash From an existing JSON file
+python3 parse_favorites.py \
+  --input ~/Downloads/wechat-favorites-report/demo_raw.json \
+  --output ~/Downloads/wechat-favorites-report/data.json
+```
+
+</CodeGroup>
+
+**Terminal output (SQLite, typical run):**
+
+```text
+[INFO] 数据库表: ['fav_db_item', 'fav_tag_db_item', 'fav_bind_tag_db_item']
+[INFO] 检测到 WeChat 4.x 格式 (fav_db_item)
+[INFO] 解析到 1988 条收藏记录
+[OK] 数据已保存到: /Users/you/Downloads/wechat-favorites-report/data.json
+```
+
+### Arguments
+
+<ParamField path="--input" type="string" required>
+  Path to the input file. The script detects the format from the file extension:
+
+  - `.db` — Decrypted SQLite database (`favorite.db`). Supports WeChat 3.x (`FavItems` table) and 4.x (`fav_db_item` table) automatically.
+  - `.csv` — UTF-8 CSV with columns `id`, `type`, `type_name`, `source`, `timestamp`, `title`, `desc`, `search_key`, `tags`.
+  - `.json` — JSON array of item objects. Used when feeding demo data or previously exported items back through the parser.
+
+  The short alias is `-i`. `~` is expanded to your home directory.
+</ParamField>
+
+<ParamField path="--output" type="string" required>
+  Path for the output JSON file. The directory is created automatically with `os.makedirs(..., exist_ok=True)` if it does not exist. The output contains a top-level `items` array and a `stats` object — see [Data Schema](/reference/data-schema) for the full structure.
+
+  The short alias is `-o`. `~` is expanded to your home directory.
+</ParamField>
+
+<Note>
+  The script exits with code 1 if the input file does not exist, if the file extension is unsupported, or if neither the `FavItems` nor `fav_db_item` table is found in the SQLite database.
+</Note>
+
+---
+
+## generate_report.py
+
+Reads the JSON produced by `parse_favorites.py` and writes a single self-contained HTML file. All chart code is loaded from ECharts CDN links at runtime; no other files are required to open the report.
+
+<CodeGroup>
+
+```bash Default title
+python3 generate_report.py \
+  --input ~/Downloads/wechat-favorites-report/data.json \
+  --output ~/Downloads/wechat-favorites-report/report.html
+```
+
+```bash Custom report title
+python3 generate_report.py \
+  --input ~/Downloads/wechat-favorites-report/data.json \
+  --output ~/Downloads/wechat-favorites-report/report.html \
+  --title "张三的微信收藏 2014–2026"
+```
+
+```bash Serve over HTTP (recommended for full functionality)
+python3 generate_report.py \
+  --input ~/Downloads/wechat-favorites-report/data.json \
+  --output ~/Downloads/wechat-favorites-report/report.html
+
+cd ~/Downloads/wechat-favorites-report
+python3 -m http.server 8765
+open http://localhost:8765/report.html
+```
+
+</CodeGroup>
+
+**Terminal output:**
+
+```text
+[INFO] 正在生成报告，共 1988 条收藏...
+[OK] 报告已生成: /Users/you/Downloads/wechat-favorites-report/report.html
+[INFO] 用浏览器打开查看: open "/Users/you/Downloads/wechat-favorites-report/report.html"
+```
+
+### Arguments
+
+<ParamField path="--input" type="string" required>
+  Path to the JSON file produced by `parse_favorites.py`. The file must contain a `stats` object with a non-zero `total` field. The script exits with code 1 if the file is missing or if `stats.total` is 0.
+
+  The short alias is `-i`.
+</ParamField>
+
+<ParamField path="--output" type="string" required>
+  Destination path for the generated HTML file. The parent directory is created automatically if it does not exist. The output is a single file with all CSS, JavaScript, and inline data embedded — no external assets except the two ECharts CDN `<script>` tags.
+
+  The short alias is `-o`.
+</ParamField>
+
+<ParamField path="--title" type="string" default="我的微信收藏报告">
+  Title displayed in the `<h1>` at the top of the report and in the browser tab. Wrap in quotes if the title contains spaces.
+
+  The short alias is `-t`.
+</ParamField>
+
+<Tip>
+  Open the report through a local HTTP server (`python3 -m http.server`) rather than double-clicking the file. The `file://` protocol blocks some browser security features, though the report is specifically written with event delegation to work under both protocols.
+</Tip>
+
+---
+
+## demo_data.py
+
+Generates 500 synthetic WeChat favorites items that mimic realistic type distribution, timestamps, sources, and tags. Useful for testing the pipeline and for demonstrating the HTML report without real personal data.
+
+```bash
+python3 demo_data.py
+```
+
+**Terminal output:**
+
+```text
+[OK] 生成了 500 条模拟数据: /Users/you/Downloads/wechat-favorites-report/demo_raw.json
+```
+
+The output is written unconditionally to `~/Downloads/wechat-favorites-report/demo_raw.json`. The directory is created if it does not exist. There are no command-line arguments.
+
+### What the generated data looks like
+
+- **500 items** with IDs 1–500.
+- **Timestamps** distributed randomly between 2023-03-01 and 2026-04-10, weighted toward evenings and weekends.
+- **Type distribution:** ~60% articles (type 5), ~15% images (type 2), ~8% video (type 4), ~7% notes (type 16), ~5% text (type 1), ~3% files (type 8), ~2% chat logs (type 14).
+- **Sources:** 23 realistic Chinese tech media names and personal contacts.
+- **Tags:** 0–3 tags per item, drawn from a 12-item tag vocabulary (AI, 编程, 设计, 产品, etc.). About 40% of items have at least one tag.
+
+<Note>
+  `demo_data.py` outputs a bare JSON **array**, not the `{"items": [...], "stats": {...}}` envelope that `generate_report.py` expects. Pass the demo output through `parse_favorites.py` first to compute stats before generating the report.
+
+  ```bash
+  python3 demo_data.py
+  python3 parse_favorites.py \
+    --input ~/Downloads/wechat-favorites-report/demo_raw.json \
+    --output ~/Downloads/wechat-favorites-report/data.json
+  python3 generate_report.py \
+    --input ~/Downloads/wechat-favorites-report/data.json \
+    --output ~/Downloads/wechat-favorites-report/report.html
+  ```
+</Note>
